@@ -13,7 +13,7 @@ try:
     end = int(sys.argv[-1])
 except:
     start = 0
-    end = 1000
+    end = 25
 
 
 folder = fr'D:\PAGE_SAVE\3619\{config.run_date}\pl'
@@ -104,7 +104,7 @@ def get_data():
             "accept-language": "en-US,en;q=0.9",
         }
 
-        response2 = sess.get(url2, headers=headers2, params=querystring2, impersonate="chrome")
+        response2 = sess.get(url2, headers=headers2, params=querystring2, impersonate="chrome120")
 
         json_load2 = json.loads(response2.text)
 

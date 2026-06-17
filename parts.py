@@ -1,7 +1,7 @@
 start = 0
-end = 2000
+end = 10
 
-for i in range(0,5):
-    print('start python b1_pdp.py', start, end)
+for i in range(0,10):
+    print('start python a1_new_pl.py', start, end)
     start += 0
     start += end

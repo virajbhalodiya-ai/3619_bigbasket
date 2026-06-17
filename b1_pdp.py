@@ -18,6 +18,7 @@ monday_date = monday.date().isoformat()
 
 
 folder = fr'D:\PAGE_SAVE\3619\{config.run_date}\pdp'
+# folder = fr'D:\PAGE_SAVE\3619\2026_04_03\pdp'
 if not os.path.exists(folder):
     print('Folder not exists! Creating...')
     os.makedirs(folder, exist_ok=True)
@@ -294,5 +295,5 @@ if __name__ == '__main__':
                     except Exception as e:
                         print(e)
                     break
-                with ThreadPoolExecutor(max_workers=1) as exe:
+                with ThreadPoolExecutor(max_workers=2) as exe:
                     exe.map(pdp_data, data)

@@ -1,9 +1,6 @@
 import datetime
 import json
-
 import pandas as pd
-import re
-
 import requests
 
 
@@ -19,28 +16,47 @@ def flatten_detail_data(df: pd.DataFrame):
 
 
 # ---------------------------------
-# FAST QA FUNCTION (Vectorized)
+# BUILD QA RESULT (NEW FORMAT)
+# ---------------------------------
+def build_qa_result(df, column, rule_name, invalid_df, id_col='id'):
+    total_count = len(df)
+    affected_count = len(invalid_df)
+
+    status = "FAIL" if affected_count > 0 else "PASS"
+
+    example_values = []
+    if affected_count > 0 and id_col in invalid_df.columns:
+        example_values = invalid_df[id_col].astype(str).head(5).tolist()
+
+    return {
+        'column': column,
+        'Rule Name': rule_name,
+        'Total Count': total_count,
+        'QA Status': status,
+        'Affected Count': affected_count,
+        'example ids': ", ".join(example_values)
+    }
+
+
+# ---------------------------------
+# QA FUNCTION (UPDATED)
 # ---------------------------------
 def qa_check_products(df: pd.DataFrame):
-    qa_report = {}
+    qa_results = []
 
     if df.empty:
-        return {"error": "DataFrame is empty"}
-
-    def add_issue(column, issue, mask):
-        if mask.sum() == 0:
-            return
-        rows = df.loc[mask]
-        qa_report.setdefault(column, []).append({
-            "issue": issue,
-            "count": int(mask.sum()),
-            "sample_ids": rows["id"].astype(str).head(5).tolist()
-        })
+        return [{
+            'column': 'data',
+            'Rule Name': 'empty dataframe',
+            'Total Count': 0,
+            'QA Status': 'FAIL',
+            'Affected Count': 0,
+            'example ids': ''
+        }]
 
     # -------------------------
     # REQUIRED FIELDS
     # -------------------------
-
     required_fields = [
         "rank", "id", "product_title", "Pincode",
         "availability", "msrp",
@@ -53,134 +69,103 @@ def qa_check_products(df: pd.DataFrame):
 
     for col in required_fields:
         if col in df.columns:
-            mask = df[col].isna() | (df[col].astype(str).str.strip() == "")
-            add_issue(col, "missing", mask)
+            invalid = df[df[col].isna() | (df[col].astype(str).str.strip() == "")]
+            qa_results.append(build_qa_result(df, col, "missing values check", invalid))
+        else:
+            qa_results.append({
+                'column': col,
+                'Rule Name': 'missing column',
+                'Total Count': len(df),
+                'QA Status': 'FAIL',
+                'Affected Count': len(df),
+                'example ids': 'N/A'
+            })
 
     # -------------------------
     # TYPE CHECKS
     # -------------------------
+    rank_invalid = pd.to_numeric(df["rank"], errors="coerce").isna()
+    qa_results.append(build_qa_result(df, "rank", "integer validation", df[rank_invalid]))
 
-    # rank numeric
-    rank_numeric = pd.to_numeric(df["rank"], errors="coerce")
-    add_issue("rank", "not_integer", rank_numeric.isna())
-
-    # id string
-    add_issue("id", "not_string", ~df["id"].map(type).eq(str))
-
-    # product_title string
-    add_issue("product_title", "not_string", ~df["product_title"].map(type).eq(str))
-
-    # Pincode str/int
-    add_issue("Pincode", "invalid_type",
-              ~df["Pincode"].map(lambda x: isinstance(x, (str, int))))
+    id_invalid = ~df["id"].map(lambda x: isinstance(x, str))
+    qa_results.append(build_qa_result(df, "id", "string validation", df[id_invalid]))
 
     # -------------------------
     # ENUM CHECK
     # -------------------------
-
     valid_availability = ["Available", "Out of Stock"]
-    add_issue("availability", "invalid_enum",
-              ~df["availability"].isin(valid_availability))
+    invalid = ~df["availability"].isin(valid_availability)
+    qa_results.append(build_qa_result(df, "availability", "enum validation", df[invalid]))
 
     # -------------------------
-    # URL CHECKS
+    # URL CHECK
     # -------------------------
-
-    url_cols = [
-        "main_image",
-        "thumbnail_image_url",
-        "detail_page_images"
+    invalid = df[
+        df["Platform url of the SKU"].isna() |
+        ~df["Platform url of the SKU"].str.startswith("http", na=False)
     ]
-
-    for col in url_cols:
-        if col in df.columns:
-            mask = df[col].notna() & ~df[col].str.startswith("http", na=False)
-            add_issue(col, "not_http_url", mask)
-
-    add_issue("Platform url of the SKU", "missing_or_not_http",
-              df["Platform url of the SKU"].isna() |
-              ~df["Platform url of the SKU"].str.startswith("http", na=False))
+    qa_results.append(build_qa_result(df, "Platform url of the SKU", "url validation", invalid))
 
     # -------------------------
-    # NUMERIC CHECKS
+    # PRICE CHECK
     # -------------------------
-
     msrp_numeric = pd.to_numeric(df["msrp"], errors="coerce")
-    add_issue("msrp", "not_numeric", msrp_numeric.isna())
-    add_issue("msrp", "negative_price", msrp_numeric < 0)
+    qa_results.append(build_qa_result(df, "msrp", "numeric validation", df[msrp_numeric.isna()]))
+
+    qa_results.append(build_qa_result(df, "msrp", "negative price check", df[msrp_numeric < 0]))
 
     if "detail_data.sell_price" in df.columns:
         sell_numeric = pd.to_numeric(df["detail_data.sell_price"], errors="coerce")
-        add_issue("detail_data.sell_price", "not_numeric", sell_numeric.isna())
-        add_issue("detail_data.sell_price", "negative_price", sell_numeric < 0)
+        qa_results.append(build_qa_result(df, "detail_data.sell_price", "numeric validation", df[sell_numeric.isna()]))
 
     # -------------------------
     # DATE FORMAT
     # -------------------------
-
     if "detail_data.run_date" in df.columns:
-        mask = ~df["detail_data.run_date"].astype(str).str.match(
-            r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", na=False
-        )
-        add_issue("detail_data.run_date", "invalid_format", mask)
+        invalid = df[
+            ~df["detail_data.run_date"].astype(str).str.match(
+                r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", na=False
+            )
+        ]
+        qa_results.append(build_qa_result(df, "detail_data.run_date", "date format validation", invalid))
 
     # -------------------------
-    # STRING REQUIRED FIELDS
+    # BULLETS LIST CHECK
     # -------------------------
-
-    for col in ["detail_data.shipped_by", "detail_data.sold_by"]:
-        if col in df.columns:
-            mask = df[col].isna() | (df[col].astype(str).str.strip() == "")
-            add_issue(col, "missing_or_blank", mask)
-
-    # -------------------------
-    # LIST CHECK
-    # -------------------------
-
     if "detail_data.bullets" in df.columns:
-        bullets_col = df["detail_data.bullets"]
-
-        # 1️⃣ Not list
-        not_list_mask = bullets_col.notna() & ~bullets_col.map(lambda x: isinstance(x, list))
-
-        # 2️⃣ Empty / NA / Blank string
-        empty_mask = (
-                bullets_col.isna() |
-                (bullets_col.astype(str).str.strip().isin(["", "NA", "None"]))
-        )
-
-        add_issue("detail_data.bullets", "not_list", not_list_mask)
-        add_issue("detail_data.bullets", "missing_or_blank", empty_mask)
+        invalid = df[
+            ~df["detail_data.bullets"].apply(lambda x: isinstance(x, list) or pd.isnull(x))
+        ]
+        qa_results.append(build_qa_result(df, "detail_data.bullets", "list validation", invalid))
 
     # -------------------------
-    # DUPLICATE CHECKS
+    # SORT FAIL FIRST
     # -------------------------
+    qa_results = sorted(
+        qa_results,
+        key=lambda x: 0 if x['QA Status'] == 'FAIL' else 1
+    )
 
-    # add_issue("id", "duplicate_id", df["id"].duplicated(keep=False))
-    # add_issue("rank", "duplicate_rank", df["rank"].duplicated(keep=False))
+    # -------------------------
+    # HTML STATUS FORMAT
+    # -------------------------
+    for item in qa_results:
+        if item['QA Status'] == 'FAIL':
+            item['QA Status'] = "<span style='background: #FF3131;'>FAIL</span>"
+        else:
+            item['QA Status'] = "<span style='background: #5fedaf;'>PASS</span>"
 
-    return qa_report
+    return qa_results
 
 
 # ---------------------------------
 # MAIN
 # ---------------------------------
 if __name__ == '__main__':
-    import db_config as db
+    from config import collection_1
 
-    db_obj = db.DbConfig()
+    query = {'timestamp': {'$ne': None}}
 
-    api_platform_dict = {
-        'amazon_fresh': "amazon_fresh_data",
-        'blinkit': "blinkit_data",
-        'bigbasket': "bigbasket_data",
-        'zepto': "zepto_data",
-        'instamart': "instamart_data",
-    }
-
-    query = {'timestamp': {'$lt': '2026-02-19', '$gte': '2026-02-10'}}
-
-    # 🔥 IMPORTANT: Use Projection (FASTER Mongo Query)
     projection = {
         "rank": 1,
         "id": 1,
@@ -197,79 +182,57 @@ if __name__ == '__main__':
         "detail_data": 1
     }
 
-    data = db_obj.mydb[api_platform_dict['blinkit']].find(query, projection)
+    data = collection_1.find(query, projection)
+    df = pd.DataFrame(list(data))
 
-    df = pd.DataFrame(list(data))   # Convert cursor to list once
-
-    # Flatten nested JSON
     df = flatten_detail_data(df)
-
-    # Clean column names
     df.columns = df.columns.str.strip()
 
-    # Run QA
-    check_data = qa_check_products(df)
+    qa_results = qa_check_products(df)
 
-    if check_data:
+    # -------------------------
+    # FINAL OUTPUT FORMAT
+    # -------------------------Current Keyword Statistics
+    label_arr = [item['column'] for item in qa_results]
 
-        error_list = []
-
-        for column, issues in check_data.items():
-            for issue_obj in issues:
-                error_list.append({
-                    "column": column,
-                    "issue": issue_obj["issue"],
-                    "count": issue_obj["count"],
-                    "sample_ids": ", ".join(issue_obj["sample_ids"])
-                })
-
-        df_main = [error_list]
-        label_arr = [f"Issue {i + 1}" for i in range(len(error_list))]
-
-    else:
-        df_main = [{'status': 'API is working successfully!!!'}]
-        label_arr = ['success']
-
-    to_arr = ['meet.patel@xbyte.io']
-    cc_arr = [
-
-        # 'somya.singh@xbyte.io',
-        # 'bhavin.dhanwani@xbyte.io',
-        # 'hit.borsaniya@xbyte.io',
-        # # 'alpesh.khunt@xbyte.io', 'bhavesh.parekh@xbyte.io', 'anil.prajapati@xbyte.io',
-        # 'harsh.k.patel@xbyte.io',
-        # 'amit.yadav@xbyte.io',
-
+    df_main = [
+        {k: v for k, v in item.items() if k != 'column'}
+        for item in qa_results
     ]
+
+    # -------------------------
+    # MAIL CONFIG
+    # -------------------------
+    to_arr = ['viraj.bhalodiya@xbyte.io']
+    cc_arr = ['amit.yadav@xbyte.io','meet.patel@xbyte.io','viraj.kachchhi@xbyte.io','parth.golakiya@xbyte.io','harsh.k.patel@xbyte.io','kaushal.panchal@xbyte.io']
+    # cc_arr = ['kaushal.panchal@xbyte.io']
+    # cc_arr = []
     bcc_arr = []
 
     try:
         payload = {
             'df_main': df_main,
             'df_name': '<b>API Details</b>',
-            # 'df_header': json.loads(summary_df.to_json(orient='records')),
-            # 'df_header_name': 'Rule Summary',
             'label_arr': label_arr,
-            'project_name': '[Auto QA][XB:3619] Quick Commerce India API',
+            'project_name': '[Bigbasket Auto QA][XB:3619] Quick Commerce India API',
             'client_name': '-',
             'graph_flag': 'No',
-            # 'client_io_flag': 'No',
             'client_io_flag': 'Yes',
-            # 'Alert_code': '0',
             'Alert_code': '3801',
-
-            'pro_active_subject': f'[XB:3619] Quick Commerce India API Auto QA - {datetime.datetime.now().strftime("%d-%m-%Y")}',
+            'pro_active_subject': f'[XB:3619] Quick Commerce India API Auto QA Bigbasket- {datetime.datetime.now().strftime("%d-%m-%Y")}', #todo :: write your platform name
             'graph_type': 'bar',
             'to_arr': to_arr,
             'cc_arr': cc_arr,
             'bcc_arr': bcc_arr,
         }
-        data = json.dumps(payload)
+
         resp = requests.post(
             url="http://192.168.0.39:5020/exclusive_graph/",
-            data=data,
+            data=json.dumps(payload),
             headers={"Content-Type": "application/json"}
         )
-        print(f"Mail sent: {resp.text}\nwith status code: {resp.status_code}")
+
+        print(f"Mail sent: {resp.text}\nStatus: {resp.status_code}")
+
     except Exception as e:
-        print(f"Error in sending mail: {e}")
+        print(f"Error sending mail: {e}")

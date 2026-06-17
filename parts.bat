@@ -1,5 +1,10 @@
-start python new_pl.py 0 100
-start python new_pl.py 100 100
-start python new_pl.py 200 100
-start python new_pl.py 300 100
-start python new_pl.py 400 100
+start python a1_new_pl.py 0 10
+start python a1_new_pl.py 10 10
+start python a1_new_pl.py 20 10
+start python a1_new_pl.py 30 10
+start python a1_new_pl.py 40 10
+start python a1_new_pl.py 50 10
+start python a1_new_pl.py 60 10
+start python a1_new_pl.py 70 10
+start python a1_new_pl.py 80 10
+start python a1_new_pl.py 90 10
